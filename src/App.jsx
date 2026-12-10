@@ -1,112 +1,190 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
-import { BookOpen, Trophy, Users, Plus, Play, ArrowLeft, CheckCircle2, Clock3, Sparkles, Copy, Home, BarChart3 } from "lucide-react";
+import React, { useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
+import {
+  BookOpen, LayoutDashboard, Plus, FileSpreadsheet, BarChart3, Settings,
+  Search, Play, Pencil, Trash2, Copy, Upload, Download, CheckCircle2,
+  Clock3, Users, Trophy, X, ArrowLeft, Save, Eye, Sparkles
+} from "lucide-react";
 
-const env = import.meta.env;
-const supabase = env.VITE_SUPABASE_URL && env.VITE_SUPABASE_ANON_KEY
-  ? createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY) : null;
-
-const starter = [
-  { id: 1, question: "Apa kepanjangan dari BPS?", options: ["Badan Pusat Statistik", "Badan Pengelola Survei", "Biro Pembangunan Statistik", "Balai Pusat Sosial"], answer: 0, seconds: 20 },
-  { id: 2, question: "Berapa hasil 12 × 8?", options: ["86", "92", "96", "108"], answer: 2, seconds: 20 },
-  { id: 3, question: "Ibu kota Provinsi Jawa Tengah adalah ...", options: ["Purwodadi", "Surakarta", "Magelang", "Semarang"], answer: 3, seconds: 20 },
-  { id: 4, question: "Data yang dikumpulkan langsung dari sumber pertama disebut ...", options: ["Data sekunder", "Data primer", "Data panel", "Data historis"], answer: 1, seconds: 20 }
+const starterQuestions = [
+  { question: "Apa kepanjangan dari BPS?", options: ["Badan Pusat Statistik", "Badan Pengelola Survei", "Biro Pembangunan Statistik", "Balai Pusat Sosial"], answer: 0, seconds: 20, points: 1000 },
+  { question: "Berapa hasil 12 × 8?", options: ["86", "92", "96", "108"], answer: 2, seconds: 20, points: 1000 },
+  { question: "Ibu kota Provinsi Jawa Tengah adalah ...", options: ["Purwodadi", "Surakarta", "Magelang", "Semarang"], answer: 3, seconds: 20, points: 1000 }
 ];
-const makeCode = () => String(Math.floor(100000 + Math.random() * 900000));
-const load = () => { try { return JSON.parse(localStorage.getItem("quiz_sets") || "null") || [{id:"demo", title:"Kuis Pemanasan", questions:starter}]; } catch { return [{id:"demo",title:"Kuis Pemanasan",questions:starter}]; } };
+const STORAGE_KEY = "quiz_sets_v2";
+const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const blankQuestion = () => ({ id: makeId(), question: "", options: ["", "", "", ""], answer: 0, seconds: 20, points: 1000 });
+
+function readSets() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    return Array.isArray(saved) && saved.length ? saved : [{ id: "starter", title: "Kuis Pemanasan", description: "Contoh kuis untuk mulai mencoba.", questions: starterQuestions }];
+  } catch {
+    return [{ id: "starter", title: "Kuis Pemanasan", description: "Contoh kuis untuk mulai mencoba.", questions: starterQuestions }];
+  }
+}
+function normalizeHeader(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+function importWorkbook(file) {
+  return file.arrayBuffer().then(buffer => {
+    const workbook = XLSX.read(buffer, { type: "array" });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+    if (!rows.length) throw new Error("Sheet pertama kosong.");
+    return rows.map((row, index) => {
+      const data = {};
+      Object.entries(row).forEach(([key, value]) => data[normalizeHeader(key)] = value);
+      const get = (...keys) => {
+        for (const key of keys) if (data[key] !== undefined && data[key] !== "") return data[key];
+        return "";
+      };
+      const question = String(get("pertanyaan", "soal", "question")).trim();
+      const options = ["A", "B", "C", "D", "E"].map(letter => String(get(letter, `pilihan${letter}`, `option${letter}`)).trim()).filter(Boolean);
+      const rawAnswer = String(get("kunci", "jawabanbenar", "answer", "correctanswer")).trim().toUpperCase();
+      const answer = /^[A-E]$/.test(rawAnswer) ? rawAnswer.charCodeAt(0) - 65 : Number(rawAnswer);
+      const seconds = Number(get("waktu", "durasi", "seconds", "timelimit") || 20);
+      const points = Number(get("poin", "points", "skor") || 1000);
+      if (!question) throw new Error(`Baris ${index + 2}: kolom Pertanyaan kosong.`);
+      if (options.length < 2) throw new Error(`Baris ${index + 2}: minimal isi pilihan A dan B.`);
+      if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) throw new Error(`Baris ${index + 2}: kunci jawaban tidak cocok dengan pilihan.`);
+      return { id: makeId(), question, options, answer, seconds: Math.min(300, Math.max(5, seconds || 20)), points: Math.max(0, points || 1000) };
+    });
+  });
+}
 
 export default function App() {
-  const [sets, setSets] = useState(load);
-  const [page, setPage] = useState("home");
-  const [selected, setSelected] = useState("demo");
-  const [mode, setMode] = useState("solo");
-  const [name, setName] = useState("");
-  const [room, setRoom] = useState("");
-  const [game, setGame] = useState(null);
-  const [qIndex, setQIndex] = useState(0);
-  const [choice, setChoice] = useState(null);
-  const [answers, setAnswers] = useState([]);
-  const [seconds, setSeconds] = useState(20);
-  const [finished, setFinished] = useState(false);
+  const [sets, setSets] = useState(readSets);
+  const [page, setPage] = useState("dashboard");
+  const [query, setQuery] = useState("");
+  const [editingId, setEditingId] = useState(null);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [draft, setDraft] = useState([blankQuestion()]);
+  const [imported, setImported] = useState([]);
+  const [importName, setImportName] = useState("");
   const [notice, setNotice] = useState("");
-  const [newTitle, setNewTitle] = useState("Kuis Baru");
-  const [draft, setDraft] = useState(starter);
+  const [playing, setPlaying] = useState(null);
+  const [playIndex, setPlayIndex] = useState(0);
+  const [playAnswers, setPlayAnswers] = useState([]);
+  const [playerName, setPlayerName] = useState("Pemain");
+  const [showTemplate, setShowTemplate] = useState(false);
+  const fileRef = useRef(null);
 
-  useEffect(() => localStorage.setItem("quiz_sets", JSON.stringify(sets)), [sets]);
-  const currentSet = sets.find(s => s.id === selected) || sets[0];
-  const question = game?.questions?.[qIndex];
-  const score = useMemo(() => answers.reduce((n,a,i) => n + (a === game?.questions?.[i]?.answer ? 1 : 0), 0), [answers, game]);
+  const persist = next => {
+    setSets(next);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  };
+  const filtered = useMemo(() => sets.filter(s => s.title.toLowerCase().includes(query.toLowerCase())), [sets, query]);
+  const totalQuestions = sets.reduce((n, s) => n + s.questions.length, 0);
 
-  useEffect(() => {
-    if (page !== "play" || finished || choice !== null || !question) return;
-    if (seconds <= 0) { submitAnswer(-1); return; }
-    const timer = setTimeout(() => setSeconds(s => s - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [page, finished, choice, seconds, question]);
-
-  function start(set, selectedMode = "solo", participant = "Pemain") {
-    if (!set?.questions?.length) return;
-    setGame(set); setMode(selectedMode); setName(participant); setQIndex(0); setAnswers([]);
-    setChoice(null); setSeconds(set.questions[0].seconds || 20); setFinished(false); setPage("play");
+  function openNew() {
+    setEditingId(null); setTitle(""); setDescription(""); setDraft([blankQuestion()]); setImported([]); setPage("editor");
   }
-  function submitAnswer(value) {
-    if (choice !== null || finished) return;
-    setChoice(value);
-    const next = [...answers, value]; setAnswers(next);
-    setTimeout(() => {
-      if (qIndex + 1 >= game.questions.length) { setFinished(true); setPage("result"); }
-      else { setQIndex(i => i + 1); setChoice(null); setSeconds(game.questions[qIndex + 1].seconds || 20); }
-    }, 850);
+  function openEdit(set) {
+    setEditingId(set.id); setTitle(set.title); setDescription(set.description || "");
+    setDraft(set.questions.map(q => ({ ...q, options: [...q.options] }))); setImported([]); setPage("editor");
   }
-  function createRoom() {
-    const code = makeCode(); setRoom(code); setMode("live-host");
-    setNotice(supabase ? "Room dibuat. Hubungkan tabel Supabase untuk sinkronisasi lintas perangkat." : "Mode demo: room tampil di perangkat ini. Untuk peserta dari HP lain, aktifkan Supabase.");
-    setPage("room");
+  function updateQuestion(index, patch) {
+    setDraft(current => current.map((q, i) => i === index ? { ...q, ...patch } : q));
   }
-  function addQuestion() {
-    setDraft(d => [...d, {id:Date.now(), question:"Pertanyaan baru", options:["Pilihan A","Pilihan B","Pilihan C","Pilihan D"], answer:0, seconds:20}]);
+  function updateOption(qIndex, oIndex, value) {
+    setDraft(current => current.map((q, i) => i === qIndex ? { ...q, options: q.options.map((o, j) => j === oIndex ? value : o) } : q));
   }
-  function saveSet() {
-    const s = {id: crypto.randomUUID(), title:newTitle.trim() || "Kuis Tanpa Judul", questions:draft};
-    setSets(prev => [...prev,s]); setSelected(s.id); setPage("home"); setNotice("Kuis berhasil disimpan di perangkat ini.");
+  function addQuestion() { setDraft(current => [...current, blankQuestion()]); }
+  function removeQuestion(index) { setDraft(current => current.length === 1 ? current : current.filter((_, i) => i !== index)); }
+  function saveQuiz() {
+    const clean = draft.map(q => ({ ...q, question: q.question.trim(), options: q.options.map(o => o.trim()).filter(Boolean) }));
+    const invalid = clean.findIndex(q => !q.question || q.options.length < 2 || q.answer >= q.options.length);
+    if (invalid >= 0) { setNotice(`Periksa soal nomor ${invalid + 1}: pertanyaan, minimal dua pilihan, dan kunci jawaban wajib valid.`); return; }
+    const quiz = { id: editingId || makeId(), title: title.trim() || "Kuis Tanpa Judul", description: description.trim(), questions: clean, updatedAt: new Date().toISOString() };
+    const next = editingId ? sets.map(s => s.id === editingId ? quiz : s) : [quiz, ...sets];
+    persist(next); setNotice("Kuis tersimpan di bank kuis pada browser ini."); setPage("library");
   }
+  async function handleImport(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const questions = await importWorkbook(file);
+      setImported(questions); setImportName(file.name); setTitle(file.name.replace(/\.(xlsx|xls)$/i, ""));
+      setDescription("Diimpor dari Excel"); setPage("import");
+      setNotice(`${questions.length} soal berhasil dibaca. Periksa preview sebelum menyimpan.`);
+    } catch (error) {
+      setNotice(error.message || "File Excel tidak dapat dibaca.");
+    } finally { event.target.value = ""; }
+  }
+  function saveImported() {
+    if (!imported.length) return;
+    const quiz = { id: makeId(), title: title.trim() || importName || "Kuis Impor", description: description.trim(), questions: imported, updatedAt: new Date().toISOString() };
+    persist([quiz, ...sets]); setImported([]); setNotice(`${quiz.questions.length} soal disimpan ke bank kuis.`); setPage("library");
+  }
+  function downloadTemplate() {
+    const rows = [
+      { Pertanyaan: "Ibu kota Indonesia adalah ...", A: "Jakarta", B: "Bandung", C: "Surabaya", D: "Medan", Kunci: "A", Waktu: 20, Poin: 1000 },
+      { Pertanyaan: "Hasil 5 x 5 adalah ...", A: "10", B: "15", C: "20", D: "25", Kunci: "D", Waktu: 30, Poin: 1000 }
+    ];
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, "Soal Quiz");
+    XLSX.writeFile(book, "template-import-quiz.xlsx");
+  }
+  function deleteQuiz(id) {
+    if (!window.confirm("Hapus kuis ini dari bank kuis di browser ini?")) return;
+    persist(sets.filter(s => s.id !== id)); setNotice("Kuis dihapus.");
+  }
+  function duplicateQuiz(set) {
+    persist([{ ...set, id: makeId(), title: `${set.title} (Salinan)` }, ...sets]); setNotice("Kuis berhasil diduplikasi.");
+  }
+  function startSolo(set) { setPlaying(set); setPlayIndex(0); setPlayAnswers([]); setPage("play"); }
+  function answer(value) {
+    const next = [...playAnswers, value]; setPlayAnswers(next);
+    if (playIndex + 1 < playing.questions.length) setPlayIndex(playIndex + 1);
+    else setPage("result");
+  }
+  const score = playing ? playAnswers.reduce((sum, a, i) => sum + (a === playing.questions[i]?.answer ? 1 : 0), 0) : 0;
 
-  if (page === "play" && game && question) return <main className="game-shell">
-    <header className="game-top"><button className="icon-btn" onClick={()=>setPage("home")}><ArrowLeft/></button><b>QUIZ</b><span className="pill"><Clock3 size={15}/> {seconds}s</span></header>
-    <div className="progress"><i style={{width:`${((qIndex+1)/game.questions.length)*100}%`}} /></div>
-    <section className="question-area">
-      <div className="eyebrow">PERTANYAAN {qIndex+1} DARI {game.questions.length}</div>
-      <h1>{question.question}</h1>
-      <div className="answers">{question.options.map((opt,i)=><button key={i} disabled={choice!==null} onClick={()=>submitAnswer(i)} className={`answer answer-${i} ${choice===i?"picked":""} ${choice!==null&&i===question.answer?"correct":""}`}>{String.fromCharCode(65+i)} <span>{opt}</span>{choice!==null&&i===question.answer&&<CheckCircle2/>}</button>)}</div>
-    </section>
-    <footer className="game-foot">Jawab dengan cepat dan tepat ✨</footer>
-  </main>;
+  const nav = [
+    ["dashboard", LayoutDashboard, "Dashboard"], ["library", BookOpen, "Bank Kuis"],
+    ["editor", Plus, "Buat Kuis"], ["import", FileSpreadsheet, "Import Excel"], ["reports", BarChart3, "Laporan"]
+  ];
+  if (page === "play" && playing) {
+    const q = playing.questions[playIndex];
+    return <main className="play-screen"><header className="play-header"><button className="icon-button" onClick={() => setPage("library")}><ArrowLeft size={18}/></button><b>QUIZ</b><span>Soal {playIndex + 1}/{playing.questions.length}</span></header><div className="play-progress"><i style={{width: `${((playIndex + 1) / playing.questions.length) * 100}%`}}/></div><section className="play-question"><span className="eyebrow">BELAJAR MANDIRI · {playing.title}</span><h1>{q.question}</h1><div className="play-options">{q.options.map((option, i) => <button key={i} className={`play-option option-${i % 4}`} onClick={() => answer(i)}><b>{String.fromCharCode(65 + i)}</b>{option}</button>)}</div></section></main>;
+  }
+  if (page === "result" && playing) return <main className="result-screen"><div className="result-box"><div className="result-icon"><Trophy size={38}/></div><span className="eyebrow">SELESAI</span><h1>Hasil {playerName}</h1><div className="big-score">{score}<small>/{playing.questions.length}</small></div><p>{Math.round(score / playing.questions.length * 100)}% jawaban benar</p><button className="btn primary" onClick={() => { setPlaying(null); setPage("dashboard"); }}>Kembali ke dashboard</button></div></main>;
 
-  if (page === "result") return <main className="center-page"><div className="result-card"><div className="trophy"><Trophy size={42}/></div><div className="eyebrow">SELESAI, {name.toUpperCase()}!</div><h1>Hasil permainanmu</h1><div className="score">{score}<small>/{game.questions.length}</small></div><p>{Math.round(score/game.questions.length*100)}% jawaban benar</p><button className="primary" onClick={()=>setPage("home")}>Kembali ke beranda</button></div></main>;
+  return <div className="layout">
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-logo">Q</span><span>Quiz</span></div>
+      <div className="workspace-label">WORKSPACE HOST</div>
+      <nav>{nav.map(([id, Icon, label]) => <button key={id} className={page === id ? "nav-active" : ""} onClick={() => id === "editor" ? openNew() : id === "import" ? setPage("import-start") : setPage(id)}><Icon size={18}/>{label}</button>)}</nav>
+      <div className="sidebar-tip"><Sparkles size={17}/><b>Belajar lebih seru</b><p>Buat kuis, ajak peserta, dan lihat hasilnya.</p></div>
+      <div className="host-profile"><span className="host-avatar">H</span><div><b>Host Quiz</b><small>Workspace lokal</small></div></div>
+    </aside>
+    <main className="main-content">
+      <header className="topbar"><div><span className="muted">Workspace / </span><b>{nav.find(n => n[0] === page)?.[2] || (page === "import-start" ? "Import Excel" : page === "editor" ? "Editor Kuis" : page === "import" ? "Preview Import" : "Hasil")}</b></div><span className="local-pill"><i/> Penyimpanan browser</span></header>
+      {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")}><X size={16}/></button></div>}
 
-  return <div className="app">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark">Q</div><span>Quiz</span></div><nav>
-      <button className={page==="home"?"active":""} onClick={()=>setPage("home")}><Home/> Beranda</button>
-      <button className={page==="library"?"active":""} onClick={()=>setPage("library")}><BookOpen/> Bank kuis</button>
-      <button className={page==="create"?"active":""} onClick={()=>{setDraft(starter);setPage("create")}}><Plus/> Buat kuis</button>
-      <button className={page==="reports"?"active":""} onClick={()=>setPage("reports")}><BarChart3/> Laporan</button>
-    </nav><div className="side-note"><Sparkles/><b>Belajar lebih seru</b><span>Buat kuis, ajak teman, dan raih skor tertinggi.</span></div><div className="profile"><div className="avatar">Q</div><div><b>Quiz Admin</b><small>Workspace</small></div></div></aside>
-    <main className="main">
-      <header className="topbar"><div><span className="muted">Workspace /</span> <b>{page==="home"?"Beranda":page==="create"?"Buat kuis":page==="library"?"Bank kuis":page==="reports"?"Laporan":"Room"}</b></div><div className="top-actions"><span className="status-dot"/> Mode demo</div></header>
-      {notice && <div className="notice" onClick={()=>setNotice("")}>{notice} <b>×</b></div>}
-      {page==="home" && <>
-        <section className="hero"><div className="hero-copy"><div className="hero-tag"><Sparkles size={14}/> PLATFORM KUIS INTERAKTIF</div><h1>Ubah belajar jadi<br/><em>pengalaman seru.</em></h1><p>Buat kuis, tantang teman, dan lihat siapa yang jadi juara.</p><div className="hero-actions"><button className="white-btn" onClick={()=>setPage("create")}><Plus size={17}/> Buat kuis</button><button className="ghost-btn" onClick={()=>{setPage("join")}}>Gabung dengan PIN <ArrowLeft className="flip" size={16}/></button></div></div><div className="hero-art"><div className="float-card f1">⚡ <b>+950</b><small>POIN</small></div><div className="quiz-illustration"><div className="ill-top">QUIZ TIME</div><div className="ill-question">2 + 2 = ?</div><div className="ill-options"><i>3</i><i>4</i><i>5</i><i>6</i></div><div className="ill-star">✦</div></div><div className="float-card f2">🏆 <b>Top Player</b></div></div></section>
-        <div className="section-head"><div><div className="eyebrow">MULAI BERMAIN</div><h2>Pilih cara bermain</h2></div></div>
-        <div className="mode-grid"><button className="mode-card" onClick={()=>{setMode("solo");setPage("solo")}}><div className="mode-icon purple"><Play/></div><div><b>Belajar mandiri</b><p>Kerjakan kuis dengan ritme sendiri.</p></div><span>→</span></button><button className="mode-card" onClick={createRoom}><div className="mode-icon orange"><Users/></div><div><b>Live Quiz</b><p>Buat room dan tantang peserta.</p></div><span>→</span></button></div>
-        <div className="section-head"><div><div className="eyebrow">PILIHAN UNTUKMU</div><h2>Kuis terbaru</h2></div><button className="text-btn" onClick={()=>setPage("library")}>Lihat semua →</button></div>
-        <div className="quiz-grid">{sets.slice(0,3).map((s,i)=><article className="quiz-card" key={s.id}><div className={`quiz-cover cover-${i%3}`}><BookOpen size={28}/><span>{s.questions.length} PERTANYAAN</span></div><div className="quiz-info"><b>{s.title}</b><p><span>◉</span> {s.questions.length} soal · Pilihan ganda</p><button onClick={()=>{setSelected(s.id);start(s,"solo","Pemain")}}>Mulai kuis <span>→</span></button></div></article>)}</div>
+      {page === "dashboard" && <>
+        <section className="hero-panel"><div><span className="hero-label"><Sparkles size={14}/> PLATFORM KUIS INTERAKTIF</span><h1>Halo, Host!<br/><em>Siap membuat kuis?</em></h1><p>Buat kuis dari awal atau impor soal Excel, lalu siapkan sesi belajar yang seru.</p><div className="hero-buttons"><button className="btn white" onClick={openNew}><Plus size={17}/> Buat kuis</button><button className="btn ghost" onClick={() => setPage("import-start")}><Upload size={17}/> Import Excel</button></div></div><div className="hero-graphic"><div className="graphic-card"><div>QUIZ TIME</div><strong>2 + 2 = ?</strong><span>🟣 3　 🟢 4</span><span>🟠 5　 🔵 6</span></div></div></section>
+        <section className="stats-grid"><div className="stat-card"><BookOpen/><span>Total kuis</span><b>{sets.length}</b></div><div className="stat-card"><FileSpreadsheet/><span>Total soal</span><b>{totalQuestions}</b></div><div className="stat-card"><Users/><span>Target peserta live</span><b>50–100</b></div></section>
+        <div className="section-title"><div><span className="eyebrow">KOLEKSI TERBARU</span><h2>Bank kuis</h2></div><button className="link-button" onClick={() => setPage("library")}>Lihat semua →</button></div>
+        <QuizGrid sets={sets.slice(0, 3)} onEdit={openEdit} onDelete={deleteQuiz} onDuplicate={duplicateQuiz} onPlay={startSolo}/>
       </>}
-      {page==="library" && <><div className="page-heading"><div className="eyebrow">KOLEKSI MATERI</div><h1>Bank kuis</h1><p>Kelola dan mainkan semua kuis yang tersedia.</p></div><div className="quiz-grid">{sets.map((s,i)=><article className="quiz-card" key={s.id}><div className={`quiz-cover cover-${i%3}`}><BookOpen size={28}/><span>{s.questions.length} PERTANYAAN</span></div><div className="quiz-info"><b>{s.title}</b><p>{s.questions.length} soal · Pilihan ganda</p><button onClick={()=>{setSelected(s.id);start(s,"solo","Pemain")}}>Mainkan →</button></div></article>)}</div></>}
-      {page==="solo" && <div className="panel narrow"><div className="eyebrow">BELAJAR MANDIRI</div><h1>Siap menguji kemampuan?</h1><p>Pilih kuis yang ingin kamu kerjakan.</p><select value={selected} onChange={e=>setSelected(e.target.value)}>{sets.map(s=><option value={s.id} key={s.id}>{s.title}</option>)}</select><input value={name} onChange={e=>setName(e.target.value)} placeholder="Nama peserta"/><button className="primary" onClick={()=>start(currentSet,"solo",name||"Pemain")}>Mulai sekarang <Play size={17}/></button></div>}
-      {page==="join" && <div className="panel narrow"><div className="eyebrow">GABUNG PERMAINAN</div><h1>Masukkan PIN game</h1><p>Minta PIN dari host untuk bergabung ke permainan.</p><input value={room} onChange={e=>setRoom(e.target.value)} placeholder="Contoh: 482915" maxLength={6}/><input value={name} onChange={e=>setName(e.target.value)} placeholder="Nama peserta"/><button className="primary" onClick={()=>setNotice("Fitur gabung lintas perangkat memerlukan konfigurasi Supabase. Untuk demo, jalankan kuis dari menu Belajar Mandiri.")}>Gabung game <Users size={17}/></button></div>}
-      {page==="room" && <div className="panel narrow center"><div className="mode-icon orange"><Users/></div><div className="eyebrow">ROOM LIVE QUIZ</div><h1>Bagikan PIN ini</h1><div className="room-code">{room}</div><button className="secondary" onClick={()=>navigator.clipboard?.writeText(room)}><Copy size={16}/> Salin PIN</button><p>{notice}</p><button className="primary" onClick={()=>start(currentSet,"live-host","Host")}>Mulai demo sebagai host <Play size={17}/></button></div>}
-      {page==="create" && <div className="editor"><div className="page-heading"><div className="eyebrow">EDITOR KUIS</div><h1>Buat kuis baru</h1><p>Tulis pertanyaan dan tentukan jawaban yang benar.</p></div><div className="panel"><label>Nama kuis</label><input value={newTitle} onChange={e=>setNewTitle(e.target.value)}/>{draft.map((q,qi)=><div className="question-editor" key={q.id}><div className="q-editor-head"><b>Pertanyaan {qi+1}</b>{draft.length>1&&<button className="remove" onClick={()=>setDraft(d=>d.filter(x=>x.id!==q.id))}>Hapus</button>}</div><textarea value={q.question} onChange={e=>setDraft(d=>d.map(x=>x.id===q.id?{...x,question:e.target.value}:x))}/><div className="option-editor">{q.options.map((o,oi)=><div className="option-row" key={oi}><input type="radio" name={`correct-${q.id}`} checked={q.answer===oi} onChange={()=>setDraft(d=>d.map(x=>x.id===q.id?{...x,answer:oi}:x))}/><input value={o} onChange={e=>setDraft(d=>d.map(x=>x.id===q.id?{...x,options:x.options.map((v,j)=>j===oi?e.target.value:v)}:x))}/></div>)}</div><small>Pilih radio di samping jawaban yang benar.</small></div>)}<button className="secondary add-question" onClick={addQuestion}><Plus size={16}/> Tambah pertanyaan</button><button className="primary save-btn" onClick={saveSet}>Simpan kuis <CheckCircle2 size={17}/></button></div></div>}
-      {page==="reports" && <div className="panel narrow"><div className="eyebrow">ANALITIK</div><h1>Laporan permainan</h1><p>Ringkasan hasil akan muncul setelah peserta menyelesaikan kuis.</p><div className="report-stat"><Trophy/><div><b>{sets.length}</b><small>Total kuis tersimpan di perangkat</small></div></div><p className="muted">MVP ini belum menyimpan riwayat nilai ke database.</p></div>}
+
+      {page === "library" && <><div className="page-title"><span className="eyebrow">KOLEKSI MATERI</span><h1>Bank kuis</h1><p>Kelola kuis yang dibuat manual maupun diimpor dari Excel.</p></div><div className="toolbar"><div className="search-box"><Search size={17}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Cari judul kuis..."/></div><button className="btn primary" onClick={openNew}><Plus size={17}/> Buat kuis</button><button className="btn secondary" onClick={() => setPage("import-start")}><Upload size={17}/> Import Excel</button></div><QuizGrid sets={filtered} onEdit={openEdit} onDelete={deleteQuiz} onDuplicate={duplicateQuiz} onPlay={startSolo}/></>}
+
+      {page === "editor" && <><div className="page-title"><span className="eyebrow">PEMBUAT KUIS</span><h1>{editingId ? "Edit kuis" : "Buat kuis baru"}</h1><p>Lengkapi informasi kuis dan tambahkan pertanyaan pilihan ganda.</p></div><section className="editor-panel"><label>Judul kuis<input value={title} onChange={e => setTitle(e.target.value)} placeholder="Contoh: Pengetahuan Umum"/></label><label>Deskripsi<textarea value={description} onChange={e => setDescription(e.target.value)} placeholder="Keterangan singkat tentang kuis..."/></label><div className="editor-heading"><h2>Daftar pertanyaan ({draft.length})</h2><button className="btn secondary small" onClick={addQuestion}><Plus size={15}/> Tambah soal</button></div>{draft.map((q, qi) => <article className="question-card" key={q.id || qi}><div className="question-card-head"><b>Soal {qi + 1}</b><button className="icon-danger" onClick={() => removeQuestion(qi)} disabled={draft.length === 1}><Trash2 size={16}/></button></div><label>Pertanyaan<textarea value={q.question} onChange={e => updateQuestion(qi, {question: e.target.value})} placeholder="Tulis pertanyaan di sini..."/></label><div className="option-grid">{q.options.map((option, oi) => <label className="option-input" key={oi}><span className={`option-letter letter-${oi % 4}`}>{String.fromCharCode(65 + oi)}</span><input value={option} onChange={e => updateOption(qi, oi, e.target.value)} placeholder={`Pilihan ${String.fromCharCode(65 + oi)}`}/><input className="radio-answer" type="radio" name={`answer-${qi}`} checked={q.answer === oi} onChange={() => updateQuestion(qi, {answer: oi})} title="Tandai sebagai jawaban benar"/></label>)}</div><div className="question-settings"><label><Clock3 size={15}/> Durasi (detik)<input type="number" min="5" max="300" value={q.seconds} onChange={e => updateQuestion(qi, {seconds: Number(e.target.value)})}/></label><label><Trophy size={15}/> Poin<input type="number" min="0" value={q.points} onChange={e => updateQuestion(qi, {points: Number(e.target.value)})}/></label><span className="hint">Pilih lingkaran pada opsi yang merupakan jawaban benar.</span></div></article>)}<div className="editor-actions"><button className="btn secondary" onClick={() => setPage("library")}>Batal</button><button className="btn primary" onClick={saveQuiz}><Save size={17}/> Simpan ke bank kuis</button></div></section></>}
+
+      {page === "import-start" && <><div className="page-title"><span className="eyebrow">IMPORT SOAL</span><h1>Impor dari Excel</h1><p>Unggah file .xlsx atau .xls. Periksa preview sebelum menyimpan ke bank kuis.</p></div><section className="import-panel"><div className="upload-icon"><FileSpreadsheet size={34}/></div><h2>Upload file Excel</h2><p>Gunakan template Quiz agar kolom terbaca dengan benar.</p><input ref={fileRef} type="file" accept=".xlsx,.xls" onChange={handleImport}/><div className="import-actions"><button className="btn primary" onClick={() => fileRef.current?.click()}><Upload size={17}/> Pilih file Excel</button><button className="btn secondary" onClick={downloadTemplate}><Download size={17}/> Download template</button></div><div className="format-note"><b>Kolom yang didukung</b><p>Pertanyaan, A, B, C, D (opsional E), Kunci, Waktu, Poin.</p><small>Kunci dapat diisi A/B/C/D/E atau nomor indeks mulai dari 0.</small></div></section></>}
+
+      {page === "import" && <><div className="page-title"><span className="eyebrow">PREVIEW IMPORT</span><h1>Periksa soal sebelum disimpan</h1><p>{importName} · {imported.length} pertanyaan berhasil dibaca.</p></div><section className="editor-panel"><label>Judul kuis<input value={title} onChange={e => setTitle(e.target.value)}/></label><label>Deskripsi<textarea value={description} onChange={e => setDescription(e.target.value)}/></label><div className="preview-list">{imported.map((q, i) => <article className="preview-question" key={q.id}><b>{i + 1}. {q.question}</b><div className="preview-options">{q.options.map((o, j) => <span className={j === q.answer ? "is-correct" : ""} key={j}>{String.fromCharCode(65 + j)}. {o} {j === q.answer ? "✓" : ""}</span>)}</div><small>{q.seconds} detik · {q.points} poin</small></article>)}</div><div className="editor-actions"><button className="btn secondary" onClick={() => setPage("import-start")}>Batal</button><button className="btn primary" onClick={saveImported}><Save size={17}/> Simpan {imported.length} soal</button></div></section></>}
+
+      {page === "reports" && <><div className="page-title"><span className="eyebrow">ANALISIS</span><h1>Laporan</h1><p>Ringkasan bank kuis yang tersimpan pada browser ini.</p></div><section className="report-panel"><BarChart3 size={28}/><h2>Belum ada sesi permainan tersimpan</h2><p>Riwayat sesi live dan rekap nilai peserta akan diaktifkan setelah backend multiplayer dan penyimpanan hasil dipasang.</p></section></>}
     </main>
   </div>;
+}
+
+function QuizGrid({ sets, onEdit, onDelete, onDuplicate, onPlay }) {
+  if (!sets.length) return <div className="empty-state"><BookOpen size={32}/><h3>Belum ada kuis</h3><p>Buat kuis manual atau impor soal dari Excel.</p></div>;
+  return <div className="quiz-grid">{sets.map((set, i) => <article className="quiz-card" key={set.id}><div className={`quiz-cover cover-${i % 3}`}><BookOpen size={27}/><span>{set.questions.length} SOAL</span></div><div className="quiz-card-body"><h3>{set.title}</h3><p>{set.description || "Kuis pilihan ganda"} </p><div className="quiz-meta"><span><Clock3 size={14}/> {set.questions.length} pertanyaan</span></div><div className="card-actions"><button className="btn primary small" onClick={() => onPlay(set)}><Play size={14}/> Coba</button><button className="icon-button" title="Edit" onClick={() => onEdit(set)}><Pencil size={15}/></button><button className="icon-button" title="Duplikat" onClick={() => onDuplicate(set)}><Copy size={15}/></button><button className="icon-button danger" title="Hapus" onClick={() => onDelete(set.id)}><Trash2 size={15}/></button></div></div></article>)}</div>;
 }
